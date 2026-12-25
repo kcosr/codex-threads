@@ -11,7 +11,7 @@ with the released `codex-threads` version in the release commit.
 
 | codex-threads | Codex app release | Upstream reference | Reviewed integration scope |
 | --- | --- | --- | --- |
-| Unreleased | 0.162.1 | `rust-v0.162.1` (`092d3acd6bec3e3a14bdc7e7a2810ab628ab759d`) | Add explicit user/automatic goal mutation provenance and preserve structured errors on failed and interrupted turns, including `tooManyDenials`; keep interrupted TUI status. Qualify partial/final assistant answers, occurrence search, direct turn lineage, model listing, and persisted goal user context with real offline Codex. Retain section management/order, symlink UDS endpoints, remote-TUI settings, RPC deadlines and correlation, thread lifecycle, settings, goals, fork/history, account usage, and reset-credit integration. Native attachments, project/environment/worktree administration, item-anchor paging, delegated parent/root turn submission, predictions, explicit gateway/Bedrock authentication, active-turn settings, user verification, memory administration, section appearance editing, per-thread disabled plugin settings, access-program selection, rollout compression, and raw new tool-item rendering remain deferred. |
+| Unreleased | 0.180.0 | `rust-v0.180.0` (`cc8ab2ea5654c15673ca3095fee461c88429a0c3`) | Extend session startup deadlines, display provider spend, and suggest persistent effort. Retain sections, goal provenance, structured terminal errors, direct-input checks, paginated history, remote TUI settings and reset-credit controls. Deferred work includes read receipts, streaming search, metadata and item paging, side-chat management, scoped provider queries, MCP progress, WebSocket compression, managed checkpoints, attachments, project/environment/worktree administration, delegated turns, predictions, explicit gateway/Bedrock authentication, active-turn settings, user verification, memory administration, section styling, plugin settings, access programs, rollout compression and raw tool rendering. |
 | 0.2.4 | 0.146 | `rust-v0.146.0` (`e363b08c9175ac1cbe5893615dd2cb9ddf95043b`) | Persisted thread pin/unpin through `thread/metadata/update`, `thread/list` pin filtering, and `Thread.isPinned` rendering; and direct-input safeguards through `Thread.canAcceptDirectInput`. Persisted occurrence search through `thread/searchOccurrences` remains internally implemented but is not exposed as a CLI command: release 0.146 returns unsupported for legacy-history threads, and legacy remains the default history mode. Experimental fork/history additions remain deferred. Peer `main` already has a post-0.146 persisted-section model that supersedes the boolean pin API; reassess it when targeting a release newer than 0.146 rather than carrying both contracts. |
 | 0.2.3 | 0.143 inherited | No newer baseline was recorded | Added provider/source filters, TUI deletion, and detailed rate-limit reset redemption. This release did not document a separate Codex API review, so 0.143 remains the last evidenced baseline. |
 | 0.2.2 | 0.143 | `rust-v0.143.0` (`c4d748f586a84a3ed5b6aceb82e9a1db4abb1cda`) | Explicit Codex 0.143 integration update: thread fork, parent/ancestor relationship filters, and expanded reasoning-effort pass-through. |
@@ -28,6 +28,56 @@ For each intentional Codex release sync:
    change as adopted user-facing behavior.
 4. Keep deferred items in the newest table row so the next review does not
    rediscover them from scratch.
+
+## 0.180.0 review and verification
+
+Reviewed on 2026-12-25 against the [published CLI release](https://github.com/openai/codex/releases/tag/rust-v0.180.0)
+and [OpenAI changelog](https://learn.chatgpt.com/docs/changelog). Compared
+`rust-v0.162.1` (`092d3acd6bec3e3a14bdc7e7a2810ab628ab759d`) with
+`rust-v0.180.0` (`cc8ab2ea5654c15673ca3095fee461c88429a0c3`).
+
+- [Project instruction loading](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/agents_md.rs#L65-L107)
+  can take five minutes during session initialization. Allow 330 seconds
+  for `thread/start`, `thread/resume`, and `thread/fork`, including the
+  normal 30-second allowance. Notifications never renew the deadline.
+  A timeout still leaves the outcome unknown. No automatic replay is added.
+- [Provider usage](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#provider-spend-in-account-usage-reads)
+  can have null rolling windows. Display `individualLimit` with the original
+  decimal strings, unit, reset time, and `spendControlReached`. Keep the
+  default-provider read, existing JSON shape, and explicit credit selection.
+  No reset credit is inferred from a spending cap.
+- The [model catalog](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json)
+  includes `persistent` for supported models. Completion suggests it and
+  effort remains a pass-through value. The sample config inherits the
+  server's model by default.
+- The [protocol](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2)
+  removed `currentTime/read`, which this client never used. Existing
+  requests remain valid with `experimentalApi`. The new turn metadata
+  leaves turn IDs, statuses, errors and items at the same JSON level.
+  Read-state and MCP progress events require no replies. The client
+  continues to use uncompressed WebSocket text frames.
+- `--no-yolo` leaves approval choices to Codex, including automatic review
+  where eligible. This client does not advertise `requiredHumanApproval`
+  or answer human checkpoints. It never adds saved side chats to a delete
+  request. The server can refuse deletion when they require explicit consent.
+  See the table for deferred features.
+
+Linux x86_64 qualification used the published 0.180.0 CLI in a disposable
+home with loopback model and usage endpoints. The fixture checked provider
+spend without rolling windows, permissions on creation and resume, paginated
+occurrence and turn cursors, direct-input state across restart, and the
+existing lifecycle, settings, goals, sections, and history checks. Each
+debug and release run made two loopback model requests. No live provider,
+external proxy, real credit redemption, or macOS runtime was exercised.
+
+Formatting, 219 library tests, 73 mock CLI tests, all 15 opt-in PTY tests
+(serial), Clippy across all targets and features with warnings denied, a
+no-default-features check, release build, and release-script tests passed.
+A separate loopback WebSocket check delayed replies by 32 seconds and sent
+unrelated MCP progress. Thread creation succeeded, model listing timed out
+at 30 seconds, and the server observed one request of each kind. A held
+resume also verified that the TUI can cancel a pending Codex launch and
+that a manual load leaves usage refreshes responsive.
 
 ## 0.162.1 review and verification
 

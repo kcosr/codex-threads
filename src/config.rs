@@ -7,8 +7,16 @@ use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use url::Url;
 
-pub const KNOWN_REASONING_EFFORTS: [&str; 8] = [
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+pub const KNOWN_REASONING_EFFORTS: [&str; 9] = [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
 ];
 
 #[derive(Debug, Default, Deserialize)]

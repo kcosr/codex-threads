@@ -1,7 +1,7 @@
-# Global defaults for new threads. Follow-up `send` commands keep the
-# thread's existing app-server settings unless --model or --effort is passed.
-model = "gpt-5.5"
-model_reasoning_effort = "high"
+# Omit these to inherit the app-server defaults for new threads. Use
+# `codex-threads models --json` to check model and reasoning effort availability.
+# model = "gpt-6.1-sol"
+# model_reasoning_effort = "high"
 
 [servers.main]
 endpoint = "unix:///path/to/codex.sock"
@@ -14,5 +14,5 @@ endpoint = "unix:///path/to/codex.sock"
 # [servers.work]
 # endpoint = "ws://127.0.0.1:8765"
 # auth_token_env = "CODEX_APP_SERVER_TOKEN"
-# model = "gpt-5.5"
+# model = "gpt-6.1-sol"
 # model_reasoning_effort = "low"

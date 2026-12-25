@@ -47,6 +47,7 @@ struct ServerState {
     next_turn: u64,
     fail_thread_name_set: bool,
     fail_settings_update: bool,
+    hold_beta_resume: Option<std::sync::mpsc::Sender<()>>,
 }
 
 struct StartedMockTurn {
@@ -318,6 +319,7 @@ impl ServerState {
             next_turn: 2,
             fail_thread_name_set,
             fail_settings_update: false,
+            hold_beta_resume: None,
         }
     }
 
@@ -609,6 +611,13 @@ async fn handle_websocket<S>(
             continue;
         }
 
+        if method == "thread/resume"
+            && thread_id(&request) == "thread_beta"
+            && let Some(started) = &state.lock().expect("state").hold_beta_resume
+        {
+            let _ = started.send(());
+            continue; // Leave the cold resume unanswered until the client disconnects.
+        }
         if method == "thread/resume" && request["params"]["excludeTurns"].as_bool() == Some(false) {
             let thread_id = thread_id(&request).to_string();
             let generated = {
@@ -829,6 +838,11 @@ fn mock_result(
                 "serviceTier": Value::Null,
                 "cwd": "/tmp/tui-work"
             })
+        }
+        "thread/settings/update"
+            if state.hold_beta_resume.is_some() && thread_id(request) == "thread_beta" =>
+        {
+            return Err(json!({"code": -32600, "message": "thread not found: thread_beta"}));
         }
         "thread/settings/update" if state.fail_settings_update => {
             return Err(json!({"code": -32000, "message": "mock settings refusal"}));
@@ -1097,6 +1111,36 @@ fn tui_codex_launch_hands_pty_input_to_child() {
     tui.write(b"child-input\r");
     wait_for_file_contains(&fake_stdin_log, "child-input");
     tui.wait_for("codex exited");
+    tui.quit();
+}
+
+#[test]
+#[ignore = "PTY smoke; run with `cargo test --test tui_pty_smoke -- --ignored`"]
+fn tui_codex_launch_can_be_canceled_during_cold_resume() {
+    let (started, resumed) = std::sync::mpsc::channel();
+    let mut server_state = ServerState::new();
+    server_state.hold_beta_resume = Some(started);
+    let server = TuiMockServer::start_with_state(server_state);
+    let state_dir = TempDir::new().expect("state dir");
+    let stream_log = state_dir.path().join("stream.ndjson");
+    let (fake_codex, _) = fake_codex_script(&state_dir);
+    let mut tui = TuiPty::spawn_with_env(
+        &server,
+        &state_dir,
+        &stream_log,
+        &[("CODEX_THREADS_CODEX_BIN", fake_codex)],
+    );
+    tui.wait_for_all(&["Active stream", "Beta task"]);
+    tui.write(b"jo");
+    tui.wait_for_all(&["Open In Codex", "thread_beta"]);
+    tui.write(b"\r");
+    resumed.recv_timeout(WAIT_TIMEOUT).expect("cold resume");
+    tui.wait_for_all(&["Preparing Codex", "Esc cancels"]);
+    tui.write(b"\x1b");
+    tui.wait_for("launch canceled");
+    tui.write(b"\r");
+    tui.wait_for_all(&["Transcript", "beta opening prompt"]);
+    assert_eq!(server.method_count("thread/settings/update"), 1);
     tui.quit();
 }
 

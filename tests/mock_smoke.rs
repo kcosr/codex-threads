@@ -924,6 +924,16 @@ fn sample_usage() -> Value {
                 "credits": null,
                 "planType": "pro",
                 "rateLimitReachedType": "rate_limit_reached"
+            },
+            "gateway": {
+                "limitId": "gateway",
+                "primary": null,
+                "secondary": null,
+                "individualLimit": {
+                    "used": "12.3456789", "unit": "usd", "limit": "12.35",
+                    "remainingPercent": 0, "resetsAt": 1796083200
+                },
+                "spendControlReached": false
             }
         }
     })
@@ -2071,6 +2081,7 @@ fn usage_human_output_shows_credits_and_limit_windows() {
     assert!(text.contains("Priority"));
     assert!(text.contains("65%"));
     assert!(text.contains("rate_limit_reached"));
+    assert!(text.contains("gateway 12.3456789 / 12.35 USD reached no resets"));
 }
 
 #[test]

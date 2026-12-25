@@ -8,10 +8,9 @@ app-server threads from a terminal or another agent.
 > connects to. This tool is built around running a shared, long-lived
 > `codex app-server --listen <socket>` (Unix domain socket or WebSocket),
 > pointing `codex-threads` at that socket, and starting interactive Codex TUI
-> sessions against the same socket with `codex --remote <socket>`. Codex
-> sessions started without `--remote` are not on that shared server, so
-> `codex-threads` cannot list, inspect, or control them — an empty thread list
-> usually means this setup is missing, not that something is broken. See
+> sessions against the same socket with `codex --remote <socket>`. Without
+> `--remote`, Codex may select a different server. If the thread list is
+> unexpectedly empty, check the endpoint on both sides. See
 > [Quickstart](#quickstart) for the full setup.
 
 It exists for workflows the Codex CLI does not currently cover well: asking
@@ -38,8 +37,11 @@ creation, resume-before-action recovery, and turn start requests force Codex
 app-server to use `approvalPolicy = "never"` and full-access sandboxing
 (`sandbox = "danger-full-access"` or
 `sandboxPolicy.type = "dangerFullAccess"`). Pass global `--no-yolo` to use the
-app-server's configured approval and sandbox defaults instead. Do not use this
-CLI as a safety boundary.
+app-server's configured approval and sandbox defaults instead. In Codex
+0.180.0, eligible workspace-write sessions can default to automatic approval
+review. This CLI cannot answer managed human approval prompts. Keep a capable
+interactive client subscribed to the thread when those decisions are required.
+Do not use this CLI as a safety boundary.
 
 ## Features
 
@@ -64,18 +66,19 @@ CLI as a safety boundary.
 
 ## Codex compatibility
 
-The current app-server integration has been reviewed through Codex application
-release 0.162.1, using the exact upstream reference recorded in
+The current app-server integration has been reviewed through Codex CLI and
+app-server 0.180.0, using the exact upstream reference recorded in
 [`CODEX_COMPATIBILITY.md`](CODEX_COMPATIBILITY.md). That file links each
 intentional Codex API review to the `codex-threads` release that adopted it and
 records reviewed features that were deferred.
 
-This is a reviewed API baseline, not a compatibility fallback: commands that
-depend on newer app-server methods will fail normally against an older server.
+The offline qualification harness requires that exact release. The CLI has no
+version gate. Commands that need unavailable methods report the server error.
 
-Codex 0.156.1 exposes its Unix socket endpoint as a symlink to a protected
-socket. Keep using the configured `unix://` endpoint; `codex-threads` follows
-the symlink when connecting. No configuration change is needed.
+Codex exposes its Unix socket endpoint as a symlink to a protected socket.
+Use the configured `unix://` endpoint so connections follow the current target
+after restarts. The client uses JSON text frames and does not request
+Codex's optional `zstd-stream-v1` compression during the WebSocket upgrade.
 
 The retired `pin`, `unpin`, `list --pinned`, and `list --unpinned` interfaces
 are replaced by server-owned sections. Use `sections list` to discover current
@@ -85,7 +88,7 @@ section IDs, `section THREAD_ID --section ID` to move a thread, and
 includes all threads. No pin aliases or legacy wire requests are retained.
 
 `search messages THREAD_ID QUERY` uses `thread/searchOccurrences` for
-paginated-history threads. Codex 0.155.1 normally creates persisted local
+paginated-history threads. Codex normally creates persisted local
 threads in paginated mode when a state database is available. Older legacy
 threads and stores without paginated history report an unsupported-operation
 error; this CLI does not migrate them. Results include `turnId`, `itemId`,
@@ -173,9 +176,6 @@ For the common one-server case, configure one server at
 `~/.config/codex-threads/config.toml`:
 
 ```toml
-model = "gpt-6.1-sol"
-model_reasoning_effort = "high"
-
 [servers.main]
 endpoint = "unix:///path/to/codex.sock"
 
@@ -183,7 +183,9 @@ endpoint = "unix:///path/to/codex.sock"
 # allow_rate_limit_reset = true
 ```
 
-See `config.example.toml` for a complete starting point.
+This example inherits the server's model and effort. See `config.example.toml`
+for optional overrides. If your config still pins `gpt-5.5` for ChatGPT,
+remove the pin or select an available model with `codex-threads models --json`.
 
 Then omit `--server`:
 
@@ -271,15 +273,17 @@ to confirm archive or unarchive,
 the selected thread and its descendants, `r` to refresh, `y` to copy the active thread id
 with OSC 52, `o` to confirm opening the active thread in Codex's own TUI, and
 `u` to show Codex account usage. The usage modal shows plan, credits,
-reset-credit availability, and rate-limit windows for the active server; when
-banked reset credits are available, the `Redeem reset...` action opens a
-confirmation dialog that defaults to `Cancel` before calling Codex app-server's
+reset-credit availability, spending caps, and rate-limit windows for the
+active server. When banked reset credits are available, the `Redeem reset...`
+action opens a confirmation dialog that defaults to `Cancel` before calling Codex app-server's
 reset-credit redemption RPC. It selects the
 available detailed credit with the earliest expiry and shows that selection
 before confirming; it refuses to redeem when Codex cannot provide a selectable
 credit. Use
 `l` to explicitly load the selected or open thread, matching
 `status THREAD_ID --load`, then refresh visible metadata and history.
+The TUI runs one manual load at a time. You can keep browsing and refreshing
+usage while a slow load finishes.
 In the browser, `n` creates a new session: pick the server when more than one
 is configured, confirm the working directory (prefilled from the selected
 thread, falling back to the TUI's launch directory), optionally name the
@@ -325,11 +329,13 @@ browser after unlinking the local detail view and detaching any local stream.
 Local detach leaves remote turns running.
 Opening in Codex temporarily returns terminal control to `codex resume
 <thread-id> --remote <server-endpoint> --cd <thread-cwd>`, then redraws and
-refreshes the codex-threads TUI after Codex exits. Codex 0.155.1 rejects
+refreshes the codex-threads TUI after Codex exits. Codex rejects
 permission overrides on remote resume. When yolo is enabled, codex-threads
 applies its approval and sandbox settings through the app-server before
-launching Codex; if that update fails, launch stops. With `--no-yolo`, it
-preserves the app-server settings.
+launching Codex. If that update fails, launch stops. While the TUI shows
+`Preparing Codex`, press `Esc` to cancel the launch or `q` to quit.
+Canceling cannot undo permission changes already sent to the server.
+With `--no-yolo`, the TUI preserves the app-server settings.
 Transcript rendering is markdown-aware for common headings, blockquotes, lists,
 paragraph spacing, and fenced code blocks. Message headings show role and
 timestamp without repeating turn IDs. Fenced code blocks gain syntax-highlighted
@@ -476,7 +482,7 @@ explicitly.
 | `section THREAD_ID --section ID [--before THREAD_ID]` / `section THREAD_ID --clear` | Move, reorder, or remove a thread from a section. |
 | `archive THREAD_ID` / `unarchive THREAD_ID` | Archive or restore a thread. |
 | `models` | List available models from the app-server. |
-| `usage` | Show account usage, rate-limit windows, plan, and credits from the app-server. `usage redeem` redeems the best available reset credit only when permitted for the selected server. |
+| `usage` | Show default-provider spending, rate-limit windows, plan, and credits from the app-server. `usage redeem` redeems the best available reset credit only when permitted for the selected server. |
 | `goal get THREAD_ID` | Read the active goal. |
 | `goal set THREAD_ID` | Set `--objective`, `--status`, or `--token-budget`; at least one flag is required. Supports `--origin user\|automatic` (default: `automatic`). |
 | `goal clear THREAD_ID` | Clear the active goal. Supports `--origin user\|automatic` (default: `automatic`). |
@@ -516,7 +522,8 @@ Absent or null capability data is treated as unknown, not as a rejection.
 
 `--effort` accepts any non-empty Codex app-server reasoning effort string.
 Built-in completion suggestions are `none`, `minimal`, `low`, `medium`, `high`,
-`xhigh`, `max`, and `ultra`. Accepted `goal set --status` values are `active`,
+`xhigh`, `max`, `ultra`, and `persistent`. Check `supportedReasoningEfforts`
+in `models --json` for the selected model. Accepted `goal set --status` values are `active`,
 `paused`, `blocked`, `usage-limited`, `budget-limited`, and `complete`.
 
 Goal mutations default to `--origin automatic`. Use `--origin user` when
@@ -580,7 +587,7 @@ Regenerate the completion file after upgrading `codex-threads`.
 Completions suggest command names, nested subcommands, option names, static
 values such as `--sort updated|created|section-position`, `--items summary|full|none`,
 `--role user|assistant`,
-known `--effort` values such as `none|minimal|low|medium|high|xhigh|max|ultra`,
+known `--effort` values such as `none|minimal|low|medium|high|xhigh|max|ultra|persistent`,
 goal status values, shell names for `completion`, and local configured server
 aliases for `--server`. Completion does not connect to Codex app-server, so
 thread IDs, turn IDs, and remote model IDs are not completed.
@@ -632,10 +639,14 @@ reach a terminal status. They consume realtime notifications when available and
 poll recent turns as a fallback so callers still get a final JSON response if a
 notification is missed.
 If the local one-hour wait times out, the command exits with code `3`; the
-remote Codex turn may still be running. RPC deadlines are bounded even when
-unrelated notifications keep arriving. A lost response or timeout leaves the
-remote outcome unknown; inspect the thread before deciding whether to submit
-again. A daemon-draining refusal is reported as rejected before execution,
+remote Codex turn may still be running.
+
+Thread start, resume, and fork requests allow 330 seconds because Codex can
+spend up to five minutes loading project instructions. Other RPCs have a
+30-second deadline. Incoming notifications do not extend these deadlines.
+A lost response or timeout leaves the remote outcome unknown. Inspect the
+thread before deciding whether to submit again. A daemon-draining refusal is
+reported as rejected before execution,
 and the command is not automatically replayed. Turn polling follows the exact
 turn ID returned by Codex, never a match based on prompt text and timestamp.
 
@@ -648,9 +659,14 @@ then reports status from the loaded app-server view.
 
 `usage --json` returns `{ server, rateLimits, rateLimitsByLimitId,
 rateLimitResetCredits }` from Codex app-server's `account/rateLimits/read`
-response. Human output summarizes the server, plan, credits, reset-credit
-count, rate-limit reached state, and primary/secondary windows for each limit
-ID. The non-TUI `usage redeem` command is disabled by default and requires
+response. Both the CLI and TUI query the server's default provider. When
+`individualLimit` is present, they show the exact amount spent, cap or
+`unlimited`, unit, and reset time. The provider's `spendControlReached`
+determines whether the cap is reached. A rounded 0% remaining can still
+allow spending. Gateways can report spending without rolling windows,
+ChatGPT plan details, or reset credits.
+
+The non-TUI `usage redeem` command is disabled by default and requires
 `allow_rate_limit_reset = true` under the selected `[servers.ALIAS]` table. It
 chooses the available detailed credit with the earliest expiry (then oldest
 grant time and ID for stable ties), sends that exact credit ID to Codex, and
@@ -786,7 +802,7 @@ stateful mock app-server:
 cargo test --test tui_pty_smoke -- --ignored
 ```
 
-A real Codex 0.162.1 app-server can also be tested without account credentials
+A real Codex 0.180.0 app-server can also be tested without account credentials
 or provider usage. The harness uses a temporary home and loopback model fixture
 (requires Node.js 24 or newer and a built debug binary):
 

@@ -12,6 +12,7 @@ mod time_filter;
 #[cfg(feature = "tui")]
 mod tui;
 mod turns;
+mod usage;
 
 pub async fn run() -> i32 {
     app::run_cli(std::env::args_os()).await

@@ -36,6 +36,7 @@ use crate::turns::{
     TurnStartOptions, TurnTerminal, TurnWaitOutcome, start_turn as start_turn_request,
     wait_for_turn,
 };
+use crate::usage::{account_usage_snapshot, usage_output};
 
 const DEFAULT_LIST_LIMIT: u32 = 50;
 const DEFAULT_SHOW_LAST: u32 = 20;
@@ -1571,7 +1572,7 @@ async fn usage_read_command(
     if json_output {
         print_json(&output)?;
     } else {
-        print_usage(&output);
+        print_usage(output);
     }
     Ok(0)
 }
@@ -1633,7 +1634,7 @@ async fn usage_redeem_command(
             output["outcome"].as_str().unwrap_or("unknown")
         );
         if output["refreshError"].is_null() {
-            print_usage(&output);
+            print_usage(output);
         } else {
             eprintln!(
                 "Usage refresh unavailable: {}",
@@ -1642,15 +1643,6 @@ async fn usage_redeem_command(
         }
     }
     Ok(0)
-}
-
-fn usage_output(target: &Target, result: Value) -> Value {
-    json!({
-        "server": target.server,
-        "rateLimits": result["rateLimits"],
-        "rateLimitsByLimitId": result["rateLimitsByLimitId"],
-        "rateLimitResetCredits": result["rateLimitResetCredits"],
-    })
 }
 
 fn create_rate_limit_reset_idempotency_key() -> String {
@@ -1868,151 +1860,43 @@ fn emit_annotation_list(items: Vec<AnnotationListItem>, json_out: bool) -> Resul
     Ok(0)
 }
 
-fn print_usage(result: &Value) {
-    let snapshots = usage_snapshots(result);
-    let summary = usage_summary_snapshot(result, &snapshots);
-    let plan = summary
-        .and_then(|snapshot| snapshot["planType"].as_str())
-        .unwrap_or("unknown");
-    let reached = summary
-        .and_then(|snapshot| snapshot["rateLimitReachedType"].as_str())
-        .unwrap_or("none");
-    let credits = summary
-        .and_then(|snapshot| snapshot.get("credits"))
-        .map(format_credits)
+fn print_usage(result: Value) {
+    let snapshot = account_usage_snapshot(result);
+    let reset_credits = snapshot
+        .reset_credits
+        .map(|count| count.to_string())
         .unwrap_or_else(|| "unknown".to_string());
-    let reset_credits = format_rate_limit_reset_credits(result);
-    let key_values = [
-        ("server", result["server"].as_str().unwrap_or("")),
-        ("plan", plan),
-        ("credits", credits.as_str()),
+    let mut key_values = vec![
+        ("server", snapshot.raw["server"].as_str().unwrap_or("")),
+        ("plan", snapshot.plan.as_str()),
+        ("credits", snapshot.credits.as_str()),
         ("resetCredits", reset_credits.as_str()),
-        ("limitReached", reached),
+        ("limitReached", snapshot.limit_reached.as_str()),
     ];
+    key_values.extend(snapshot.spend.iter().map(|line| ("spend", line.as_str())));
     print_key_values(&key_values);
 
-    if snapshots.is_empty() {
+    if snapshot.rows.is_empty() {
         return;
     }
-
     println!();
     print_table(
         &["LIMIT", "WINDOW", "USED", "REACHED", "RESETS", "DURATION"],
-        snapshots
-            .iter()
-            .flat_map(|(limit_key, snapshot)| usage_window_rows(limit_key, snapshot))
+        snapshot
+            .rows
+            .into_iter()
+            .map(|row| {
+                vec![
+                    table_cell(row.limit),
+                    table_cell(row.window),
+                    table_cell(row.used),
+                    table_cell(row.reached),
+                    table_cell(row.resets),
+                    table_cell(row.duration),
+                ]
+            })
             .collect(),
     );
-}
-
-fn usage_summary_snapshot<'a>(
-    result: &'a Value,
-    snapshots: &'a [(String, &'a Value)],
-) -> Option<&'a Value> {
-    if !result["rateLimits"].is_null() {
-        Some(&result["rateLimits"])
-    } else {
-        snapshots.first().map(|(_, snapshot)| *snapshot)
-    }
-}
-
-fn usage_snapshots(result: &Value) -> Vec<(String, &Value)> {
-    let mut snapshots = result["rateLimitsByLimitId"]
-        .as_object()
-        .map(|by_id| {
-            by_id
-                .iter()
-                .map(|(limit_id, snapshot)| (limit_id.clone(), snapshot))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    snapshots.sort_by(|left, right| left.0.cmp(&right.0));
-    if snapshots.is_empty() && !result["rateLimits"].is_null() {
-        let fallback_id = result["rateLimits"]["limitId"]
-            .as_str()
-            .unwrap_or("codex")
-            .to_string();
-        snapshots.push((fallback_id, &result["rateLimits"]));
-    }
-    snapshots
-}
-
-fn usage_window_rows(limit_key: &str, snapshot: &Value) -> Vec<Vec<TableCell>> {
-    let limit = usage_limit_label(limit_key, snapshot);
-    let reached = snapshot["rateLimitReachedType"]
-        .as_str()
-        .unwrap_or("none")
-        .to_string();
-    ["primary", "secondary"]
-        .into_iter()
-        .filter_map(|window_name| {
-            let window = snapshot.get(window_name)?;
-            if window.is_null() {
-                return None;
-            }
-            Some(vec![
-                table_cell(limit.clone()),
-                table_cell(window_name),
-                table_cell(format_used_percent(&window["usedPercent"])),
-                table_cell(reached.clone()),
-                table_cell(format_timestamp(window["resetsAt"].as_i64())),
-                table_cell(format_duration_mins(window["windowDurationMins"].as_i64())),
-            ])
-        })
-        .collect()
-}
-
-fn usage_limit_label(limit_key: &str, snapshot: &Value) -> String {
-    let limit_id = snapshot["limitId"].as_str().unwrap_or(limit_key);
-    match snapshot["limitName"].as_str() {
-        Some(name) if name != limit_id => format!("{name} ({limit_id})"),
-        Some(name) => name.to_string(),
-        None => limit_id.to_string(),
-    }
-}
-
-fn format_credits(credits: &Value) -> String {
-    if credits["unlimited"].as_bool().unwrap_or(false) {
-        return "unlimited".to_string();
-    }
-    match (
-        credits["hasCredits"].as_bool(),
-        credits["balance"]
-            .as_str()
-            .filter(|balance| !balance.is_empty()),
-    ) {
-        (Some(true), Some(balance)) => balance.to_string(),
-        (Some(true), None) => "available".to_string(),
-        (Some(false), Some(balance)) => format!("depleted ({balance})"),
-        (Some(false), None) => "depleted".to_string(),
-        (None, Some(balance)) => balance.to_string(),
-        (None, None) => "unknown".to_string(),
-    }
-}
-
-fn format_rate_limit_reset_credits(result: &Value) -> String {
-    match result["rateLimitResetCredits"]["availableCount"].as_i64() {
-        Some(count) => count.to_string(),
-        None => "unknown".to_string(),
-    }
-}
-
-fn format_used_percent(value: &Value) -> String {
-    if let Some(percent) = value.as_i64() {
-        return format!("{percent}%");
-    }
-    if let Some(percent) = value.as_f64() {
-        return format!("{percent:.0}%");
-    }
-    "unknown".to_string()
-}
-
-fn format_duration_mins(minutes: Option<i64>) -> String {
-    match minutes {
-        Some(1) => "1 min".to_string(),
-        Some(minutes) => format!("{minutes} mins"),
-        None => "unknown".to_string(),
-    }
 }
 
 fn emit_threads_result(
