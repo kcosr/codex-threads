@@ -40,8 +40,8 @@ app-server to use `approvalPolicy = "never"` and full-access sandboxing
 app-server's configured approval and sandbox defaults instead. In Codex
 0.180.0, eligible workspace-write sessions can default to automatic approval
 review. This CLI cannot answer managed human approval prompts. Keep a capable
-interactive client connected when those decisions are required. Do not use
-this CLI as a safety boundary.
+interactive client subscribed to the thread when those decisions are required.
+Do not use this CLI as a safety boundary.
 
 ## Features
 
@@ -282,6 +282,8 @@ before confirming; it refuses to redeem when Codex cannot provide a selectable
 credit. Use
 `l` to explicitly load the selected or open thread, matching
 `status THREAD_ID --load`, then refresh visible metadata and history.
+The TUI runs one manual load at a time. You can keep browsing and refreshing
+usage while a slow load finishes.
 In the browser, `n` creates a new session: pick the server when more than one
 is configured, confirm the working directory (prefilled from the selected
 thread, falling back to the TUI's launch directory), optionally name the
@@ -330,8 +332,10 @@ Opening in Codex temporarily returns terminal control to `codex resume
 refreshes the codex-threads TUI after Codex exits. Codex rejects
 permission overrides on remote resume. When yolo is enabled, codex-threads
 applies its approval and sandbox settings through the app-server before
-launching Codex; if that update fails, launch stops. With `--no-yolo`, it
-preserves the app-server settings.
+launching Codex. If that update fails, launch stops. While the TUI shows
+`Preparing Codex`, press `Esc` to cancel the launch or `q` to quit.
+Canceling cannot undo permission changes already sent to the server.
+With `--no-yolo`, the TUI preserves the app-server settings.
 Transcript rendering is markdown-aware for common headings, blockquotes, lists,
 paragraph spacing, and fenced code blocks. Message headings show role and
 timestamp without repeating turn IDs. Fenced code blocks gain syntax-highlighted

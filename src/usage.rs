@@ -257,6 +257,24 @@ mod tests {
     }
 
     #[test]
+    fn absent_limits_and_a_reported_spend_block_have_distinct_summaries() {
+        let empty =
+            account_usage_snapshot(json!({"rateLimits": null, "rateLimitsByLimitId": null}));
+        assert_eq!(empty.limit_reached, "unknown");
+        assert!(empty.spend.is_empty() && empty.rows.is_empty());
+
+        let blocked = account_usage_snapshot(json!({
+            "rateLimits": {
+                "primary": null, "secondary": null,
+                "individualLimit": null, "spendControlReached": true
+            }
+        }));
+        assert_eq!(blocked.limit_reached, "spend control");
+        assert!(blocked.spend.is_empty() && blocked.rows.is_empty());
+        assert!(blocked.reset_credits.is_none());
+    }
+
+    #[test]
     fn unlimited_spend_preserves_the_amount_without_a_percentage() {
         let snapshot = account_usage_snapshot(provider_usage("unlimited", json!(false), 100));
         assert!(snapshot.spend[0].contains("12.3456789 / unlimited USD"));

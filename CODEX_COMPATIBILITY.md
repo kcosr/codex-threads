@@ -70,12 +70,14 @@ existing lifecycle, settings, goals, sections, and history checks. Each
 debug and release run made two loopback model requests. No live provider,
 external proxy, real credit redemption, or macOS runtime was exercised.
 
-Formatting, 215 library tests, 73 mock CLI tests, all 14 opt-in PTY tests
+Formatting, 219 library tests, 73 mock CLI tests, all 15 opt-in PTY tests
 (serial), Clippy across all targets and features with warnings denied, a
 no-default-features check, release build, and release-script tests passed.
 A separate loopback WebSocket check delayed replies by 32 seconds and sent
 unrelated MCP progress. Thread creation succeeded, model listing timed out
-at 30 seconds, and the server observed one request of each kind.
+at 30 seconds, and the server observed one request of each kind. A held
+resume also verified that the TUI can cancel a pending Codex launch and
+that a manual load leaves usage refreshes responsive.
 
 ## 0.162.1 review and verification
 

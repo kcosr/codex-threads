@@ -51,8 +51,12 @@
   ([#13](https://github.com/kcosr/codex-threads/pull/13)).
 - Allow 330 seconds for thread start, resume, and fork so slow project
   instruction loading can finish. Other RPC deadlines stay at 30 seconds.
+- Keep the TUI responsive during slow resumes. Press `Esc` to cancel
+  preparation for opening Codex. Manual thread loads run separately from
+  browser and usage refreshes.
 - Show provider spending limits and their reported status in `usage` and the
-  TUI even when the provider returns no rolling windows.
+  TUI even when the provider returns no rolling windows. Show compact window
+  values when there is too little room for table headings.
 
 ## [0.2.4] - 2026-07-30
 

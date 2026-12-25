@@ -1165,6 +1165,19 @@ fn draw_confirm_open_codex(frame: &mut Frame<'_>, area: Rect, thread_id: &str, c
     );
 }
 
+pub(super) fn draw_preparing_codex(frame: &mut Frame<'_>) {
+    draw_static_modal(
+        frame,
+        frame.area(),
+        "Preparing Codex",
+        &[
+            "Waiting for the app-server to prepare the thread.".to_string(),
+            "Esc cancels the launch. Permission changes may still apply.".to_string(),
+            "q quits codex-threads.".to_string(),
+        ],
+    );
+}
+
 fn draw_usage_modal(frame: &mut Frame<'_>, area: Rect, usage: &UsageModalState) {
     let modal = centered_rect(area, 88, area.height.saturating_sub(4).clamp(12, 24));
     frame.render_widget(Clear, modal);
@@ -1260,11 +1273,22 @@ fn draw_usage_table(frame: &mut Frame<'_>, area: Rect, snapshot: Option<&Account
         }
         let height = lines.len().min(usize::from(area.height)) as u16;
         frame.render_widget(Paragraph::new(lines), Rect { height, ..area });
-        if snapshot.rows.is_empty() || height == area.height {
-            return;
-        }
         area.y += height;
         area.height -= height;
+    }
+    if snapshot.rows.is_empty() || area.height == 0 {
+        return;
+    }
+    // Keep the window values visible when a wrapped spend line leaves
+    // too little room for the table border, header and first row.
+    if area.height < 3 {
+        let lines = snapshot
+            .rows
+            .iter()
+            .map(|row| Line::from(format!("{}  {}  {}", row.limit, row.window, row.used)))
+            .collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
     }
     let rows = snapshot.rows.iter().map(|row| {
         Row::new([
@@ -1911,6 +1935,57 @@ mod tests {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(text.contains("Spend gateway 12.3456789 / 12.00 USD reached yes resets"));
         assert!(!text.contains("WINDOW"));
+    }
+
+    #[test]
+    fn usage_modal_keeps_spend_and_window_values_visible_on_short_terminals() {
+        let mut usage = UsageModalState::loading("work".into(), false);
+        usage.loading = false;
+        usage.snapshot = Some(crate::usage::account_usage_snapshot(serde_json::json!({
+            "rateLimits": {
+                "limitId": "gateway", "spendControlReached": false,
+                "individualLimit": {
+                    "used": "1.25", "limit": "10", "unit": "usd", "resetsAt": 1796083200
+                },
+                "primary": {"usedPercent": 25}
+            }
+        })));
+        for (width, height, has_header) in [(60, 16, false), (140, 28, true)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| draw_usage_modal(frame, frame.area(), &usage))
+                .unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(text.contains("1.25 / 10 USD"));
+            assert!(text.contains("primary") && text.contains("25%"), "{text}");
+            assert_eq!(text.contains("WINDOW"), has_header);
+            assert!(text.contains("Close"));
+        }
+    }
+
+    #[test]
+    fn usage_table_skips_headers_for_a_snapshot_without_spend_or_windows() {
+        let snapshot = crate::usage::account_usage_snapshot(serde_json::json!({
+            "rateLimits": {"spendControlReached": true, "individualLimit": null}
+        }));
+        let mut terminal = Terminal::new(TestBackend::new(100, 5)).unwrap();
+        terminal
+            .draw(|frame| draw_usage_table(frame, frame.area(), Some(&snapshot)))
+            .unwrap();
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|cell| cell.symbol() == " ")
+        );
     }
 
     #[test]

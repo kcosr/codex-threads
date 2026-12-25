@@ -25,7 +25,10 @@ use crossterm::execute;
 use crossterm::terminal::{
     Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use futures_util::{StreamExt, future::join_all};
+use futures_util::{
+    StreamExt,
+    future::{OptionFuture, join_all},
+};
 use pulldown_cmark::{CodeBlockKind, Event as MarkdownEvent, Options, Parser, Tag, TagEnd};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -163,6 +166,9 @@ pub async fn run_tui(targets: Vec<Target>, command: TuiCommand, yolo: bool) -> R
     schedule_browser_refresh(&mut state, &fetch_tx).await?;
 
     let mut events = Some(EventStream::new());
+    // Poll preparation alongside input, redraws, and shutdown. Dropping the
+    // future cancels the local launch without leaving a detached launcher.
+    let mut preparing_codex = None;
     let mut tick = tokio::time::interval(Duration::from_secs(SCHEDULER_TICK_SECS));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Keeps the live-stream spinner animating through quiet stretches (for
@@ -178,7 +184,12 @@ pub async fn run_tui(targets: Vec<Target>, command: TuiCommand, yolo: bool) -> R
         let size = terminal.size()?;
         let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
         views::sync_viewport_state(&mut state, area);
-        terminal.draw(|frame| views::draw(frame, &state))?;
+        terminal.draw(|frame| {
+            views::draw(frame, &state);
+            if preparing_codex.is_some() {
+                views::draw_preparing_codex(frame);
+            }
+        })?;
         if state.should_quit {
             break;
         }
@@ -186,41 +197,65 @@ pub async fn run_tui(targets: Vec<Target>, command: TuiCommand, yolo: bool) -> R
         tokio::select! {
             maybe_event = next_terminal_event(&mut events) => {
                 if let Some(Ok(event)) = maybe_event {
+                    if preparing_codex.is_some() {
+                        if let Event::Key(key) = event
+                            && key.kind == KeyEventKind::Press
+                        {
+                            match key.code {
+                                KeyCode::Esc => {
+                                    preparing_codex = None;
+                                    state.set_notice("launch canceled. Permission changes may have applied.");
+                                }
+                                KeyCode::Char('q') => state.should_quit = true,
+                                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                    state.should_quit = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
                     let previous_selection = state.selected_thread_key();
                     let outcome = handle_terminal_event(event, &mut state, &targets, yolo, &fetch_tx, &app_tx)
                         .await?;
                     if let Some(launch) = outcome.codex_launch {
-                        suspend_terminal_events(&mut events);
-                        let status = launch_codex_resume(&launch.launch);
-                        resume_terminal_events(&mut events);
-                        match status {
-                            Ok(status) if status.success() => {
-                                state.set_notice("codex exited");
-                            }
-                            Ok(status) => {
-                                state.set_notice(format!("codex exited with {status}"));
-                            }
-                            Err(error) => {
-                                state.set_notice(format!("failed to launch codex: {error}"));
-                            }
-                        }
-                        state.force_terminal_clear = true;
-                        schedule_browser_refresh(&mut state, &fetch_tx).await?;
-                        if state.detail.as_ref().is_some_and(|detail| {
-                            detail.server == launch.server && detail.thread_id == launch.thread_id
-                        }) {
-                            schedule_detail_refresh_for_server(
-                                &mut state,
-                                &fetch_tx,
-                                launch.server,
-                                launch.thread_id,
-                            )
-                            .await?;
-                        }
+                        preparing_codex = Some(Box::pin(launch.prepare(&targets, yolo)));
                     }
                     detach_stream_if_browser_selection_changed(&mut state, previous_selection);
                     schedule_selected_preview_if_needed(&mut state, &preview_tx).await?;
                 }
+            }
+            Some(result) = OptionFuture::from(preparing_codex.as_mut()) => {
+                preparing_codex = None;
+                let launch = match result {
+                    Ok(launch) => launch,
+                    Err(error) => {
+                        state.set_notice(format!("failed to prepare codex: {error}"));
+                        continue;
+                    }
+                };
+                detach_stream(&mut state);
+                suspend_terminal_events(&mut events);
+                let status = launch_codex_resume(&launch.launch);
+                resume_terminal_events(&mut events);
+                match status {
+                    Ok(status) if status.success() => state.set_notice("codex exited"),
+                    Ok(status) => state.set_notice(format!("codex exited with {status}")),
+                    Err(error) => state.set_notice(format!("failed to launch codex: {error}")),
+                }
+                state.force_terminal_clear = true;
+                schedule_browser_refresh(&mut state, &fetch_tx).await?;
+                if state.detail.as_ref().is_some_and(|detail| {
+                    detail.server == launch.server && detail.thread_id == launch.thread_id
+                }) {
+                    schedule_detail_refresh_for_server(
+                        &mut state,
+                        &fetch_tx,
+                        launch.server,
+                        launch.thread_id,
+                    ).await?;
+                }
+                schedule_selected_preview_if_needed(&mut state, &preview_tx).await?;
             }
             Some(event) = app_rx.recv() => {
                 let auto_attach_initial_active =
@@ -430,6 +465,13 @@ struct PendingCodexLaunch {
     thread_id: String,
 }
 
+impl PendingCodexLaunch {
+    async fn prepare(self, targets: &TuiTargets, yolo: bool) -> Result<Self> {
+        prepare_codex_resume(targets.get(&self.server)?, &self.thread_id, yolo).await?;
+        Ok(self)
+    }
+}
+
 async fn next_terminal_event(events: &mut Option<EventStream>) -> Option<io::Result<Event>> {
     match events.as_mut() {
         Some(events) => events.next().await,
@@ -540,6 +582,9 @@ async fn fetch_worker(
     app_tx: mpsc::UnboundedSender<AppEvent>,
 ) {
     let mut clients = RpcClientCache::default();
+    // A cold resume can take minutes. Give one explicit load its own connection
+    // so it cannot tie up the fetch queue or multiply on repeated key presses.
+    let load_slot = Arc::new(tokio::sync::Semaphore::new(1));
     while let Some(request) = fetch_rx.recv().await {
         match request {
             FetchRequest::Browser { epoch, query } => {
@@ -597,24 +642,32 @@ async fn fetch_worker(
                 }
             }
             FetchRequest::LoadThread { server, thread_id } => {
-                let result =
-                    load_thread_cached(&targets, &mut clients, &server, thread_id.clone()).await;
-                match result {
-                    Ok(status) => {
-                        let _ = app_tx.send(AppEvent::ThreadLoaded {
+                let Ok(permit) = load_slot.clone().try_acquire_owned() else {
+                    let _ = app_tx.send(AppEvent::ThreadLoadFailed {
+                        server,
+                        thread_id,
+                        error: "a thread load is already in progress".to_string(),
+                    });
+                    continue;
+                };
+                let targets = targets.clone();
+                let app_tx = app_tx.clone();
+                tokio::spawn(async move {
+                    let result = load_thread(&targets, &server, thread_id.clone()).await;
+                    drop(permit);
+                    let _ = app_tx.send(match result {
+                        Ok(status) => AppEvent::ThreadLoaded {
                             server,
                             thread_id,
                             status,
-                        });
-                    }
-                    Err(err) => {
-                        let _ = app_tx.send(AppEvent::ThreadLoadFailed {
+                        },
+                        Err(err) => AppEvent::ThreadLoadFailed {
                             server,
                             thread_id,
                             error: err.to_string(),
-                        });
-                    }
-                }
+                        },
+                    });
+                });
             }
             FetchRequest::Usage { server } => {
                 let result = fetch_usage_cached(&targets, &mut clients, &server).await;
@@ -950,35 +1003,11 @@ async fn fetch_detail_with_client(
     }
 }
 
-async fn load_thread_cached(
-    targets: &TuiTargets,
-    clients: &mut RpcClientCache,
-    server: &str,
-    thread_id: String,
-) -> Result<Value> {
-    let target = targets.get(server)?.clone();
-    let cached = clients.take(server);
-    let (result, client) = load_thread_with_client(target, cached, thread_id).await;
-    if let Some(client) = client {
-        clients.insert(server.to_string(), client);
-    }
-    result
-}
-
-async fn load_thread_with_client(
-    target: Target,
-    cached: Option<RpcClient>,
-    thread_id: String,
-) -> (Result<Value>, Option<RpcClient>) {
-    let mut client = match cached {
-        Some(client) => client,
-        None => match RpcClient::connect(&target.endpoint).await {
-            Ok(client) => client,
-            Err(err) => return (Err(err), None),
-        },
-    };
-    let result = thread_status(
-        &target,
+async fn load_thread(targets: &TuiTargets, server: &str, thread_id: String) -> Result<Value> {
+    let target = targets.get(server)?;
+    let mut client = RpcClient::connect(&target.endpoint).await?;
+    thread_status(
+        target,
         &mut client,
         ThreadStatusRequest {
             thread_id,
@@ -986,14 +1015,7 @@ async fn load_thread_with_client(
             turn_scan_limit: TURN_SCAN_LIMIT,
         },
     )
-    .await;
-    match result {
-        Ok(status) => (Ok(status), Some(client)),
-        Err(err) => {
-            let keep = keep_client_after_error(&err);
-            (Err(err), keep.then_some(client))
-        }
-    }
+    .await
 }
 
 async fn fetch_usage_cached(
@@ -1894,11 +1916,6 @@ async fn handle_terminal_event(
                 KeyCode::Esc => state.mode = return_mode,
                 KeyCode::Enter => {
                     state.mode = return_mode;
-                    if let Err(error) = prepare_codex_resume(target, &thread_id, yolo).await {
-                        state.set_notice(format!("failed to prepare codex: {error}"));
-                        return Ok(TerminalEventOutcome::none());
-                    }
-                    detach_stream(state);
                     return Ok(TerminalEventOutcome {
                         codex_launch: Some(PendingCodexLaunch {
                             launch: build_codex_resume_launch(target, &thread_id, &cwd),
@@ -10120,6 +10137,90 @@ mod tests {
         assert!(detail.search_query.is_empty());
         assert!(detail.matches.is_empty());
         assert!(fetch_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn pending_thread_load_rejects_duplicates_without_blocking_usage() {
+        use futures_util::SinkExt;
+        use tokio::net::UnixListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        type Socket = tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>;
+
+        async fn request(socket: &mut Socket, method: &str) -> Value {
+            let frame = socket.next().await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(request["method"], method);
+            request["id"].clone()
+        }
+
+        async fn reply(socket: &mut Socket, id: Value, result: Value) {
+            let response = json!({"id": id, "result": result});
+            socket
+                .send(Message::Text(response.to_string().into()))
+                .await
+                .unwrap();
+        }
+
+        async fn accept(listener: &UnixListener) -> Socket {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let id = request(&mut socket, "initialize").await;
+            reply(&mut socket, id, json!({})).await;
+            request(&mut socket, "initialized").await;
+            socket
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("load.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let targets = TuiTargets::new(vec![Target {
+                endpoint: Endpoint::Unix { path },
+                ..test_target()
+            }])
+            .unwrap();
+            let (fetch_tx, fetch_rx) = mpsc::channel(4);
+            let (app_tx, mut app_rx) = mpsc::unbounded_channel();
+            let worker = tokio::spawn(fetch_worker(targets, fetch_rx, app_tx));
+            let load = || FetchRequest::LoadThread {
+                server: "work".to_string(),
+                thread_id: "t1".to_string(),
+            };
+            fetch_tx.send(load()).await.unwrap();
+            let mut loading = accept(&listener).await;
+            let resume = request(&mut loading, "thread/resume").await;
+
+            // Withhold the resume reply until both other requests are handled.
+            fetch_tx.send(load()).await.unwrap();
+            schedule_usage_load(&fetch_tx, "work".to_string()).await.unwrap();
+            assert!(matches!(
+                app_rx.recv().await,
+                Some(AppEvent::ThreadLoadFailed { error, .. }) if error.contains("already in progress")
+            ));
+            let mut usage = accept(&listener).await;
+            let id = request(&mut usage, "account/rateLimits/read").await;
+            reply(&mut usage, id, json!({})).await;
+            assert!(matches!(app_rx.recv().await, Some(AppEvent::UsageLoaded { .. })));
+
+            reply(&mut loading, resume, json!({})).await;
+            for (method, result) in [
+                ("thread/unsubscribe", json!({})),
+                ("thread/read", json!({"thread": {"id": "t1"}})),
+                ("thread/turns/list", json!({"data": []})),
+            ] {
+                let id = request(&mut loading, method).await;
+                reply(&mut loading, id, result).await;
+            }
+            assert!(matches!(
+                app_rx.recv().await,
+                Some(AppEvent::ThreadLoaded { thread_id, .. }) if thread_id == "t1"
+            ));
+            drop(fetch_tx);
+            worker.await.unwrap();
+        })
+        .await
+        .expect("a pending resume must not block the fetch worker");
     }
 
     #[tokio::test]
