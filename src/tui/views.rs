@@ -9,11 +9,12 @@ use crate::tui::keymap::{
     BROWSER_HELP, COMPOSE_HELP, DEFAULT_HELP, DETAIL_CONNECTED_HELP, DETAIL_HELP,
 };
 use crate::tui::state::{
-    AccountUsageSnapshot, BrowserSource, ComposeState, ComposeTarget, Mode, ResetConfirmSelection,
-    SendMode, StreamStatus, TuiState, UsageAction, UsageModalState, message_header_visible,
+    BrowserSource, ComposeState, ComposeTarget, Mode, ResetConfirmSelection, SendMode,
+    StreamStatus, TuiState, UsageAction, UsageModalState, message_header_visible,
     transcript_rendered_line_count,
 };
 use crate::tui::state::{MessageColor, MessageLine, MessageLineKind, MessageSpan};
+use crate::usage::AccountUsageSnapshot;
 
 const BROWSER_COLUMN_SPACING: u16 = 2;
 
@@ -1243,24 +1244,38 @@ fn draw_usage_summary(frame: &mut Frame<'_>, area: Rect, usage: &UsageModalState
 }
 
 fn draw_usage_table(frame: &mut Frame<'_>, area: Rect, snapshot: Option<&AccountUsageSnapshot>) {
-    let rows = snapshot
-        .map(|snapshot| {
-            snapshot
-                .rows
-                .iter()
-                .map(|row| {
-                    Row::new(vec![
-                        Cell::from(row.limit.clone()),
-                        Cell::from(row.window.clone()),
-                        Cell::from(row.used.clone()),
-                        Cell::from(row.reached.clone()),
-                        Cell::from(row.resets.clone()),
-                        Cell::from(row.duration.clone()),
-                    ])
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|| vec![Row::new(vec![Cell::from("no usage data")])]);
+    let Some(snapshot) = snapshot else {
+        frame.render_widget(Paragraph::new("no usage data"), area);
+        return;
+    };
+    // Spend amounts can be much wider than the percentage column.
+    let mut area = area;
+    if !snapshot.spend.is_empty() {
+        let mut lines = Vec::new();
+        for spend in &snapshot.spend {
+            let line = format!("Spend  {spend}");
+            for part in textwrap::wrap(&line, usize::from(area.width.max(1))) {
+                lines.push(Line::from(part.into_owned()));
+            }
+        }
+        let height = lines.len().min(usize::from(area.height)) as u16;
+        frame.render_widget(Paragraph::new(lines), Rect { height, ..area });
+        if snapshot.rows.is_empty() || height == area.height {
+            return;
+        }
+        area.y += height;
+        area.height -= height;
+    }
+    let rows = snapshot.rows.iter().map(|row| {
+        Row::new([
+            row.limit.as_str(),
+            row.window.as_str(),
+            row.used.as_str(),
+            row.reached.as_str(),
+            row.resets.as_str(),
+            row.duration.as_str(),
+        ])
+    });
     let table = Table::new(
         rows,
         [
@@ -1493,9 +1508,10 @@ mod tests {
     use crate::cli::ThreadSourceKind;
     use crate::tui::prefs::TuiPrefs;
     use crate::tui::state::{
-        AccountUsageRow, ComposeState, DetailState, MessageBlock, MessageLine, MessageLineKind,
-        Mode, StreamState, ThreadRow, TuiInit, TuiState,
+        ComposeState, DetailState, MessageBlock, MessageLine, MessageLineKind, Mode, StreamState,
+        ThreadRow, TuiInit, TuiState,
     };
+    use crate::usage::AccountUsageRow;
 
     use super::*;
 
@@ -1871,6 +1887,33 @@ mod tests {
     }
 
     #[test]
+    fn usage_table_wraps_provider_spend_without_an_empty_window_table() {
+        let snapshot = crate::usage::account_usage_snapshot(serde_json::json!({
+            "rateLimits": {
+                "limitId": "gateway", "spendControlReached": true,
+                "individualLimit": {
+                    "used": "12.3456789", "limit": "12.00", "unit": "usd",
+                    "remainingPercent": 0, "resetsAt": 1796083200
+                }
+            }
+        }));
+        let mut terminal = Terminal::new(TestBackend::new(42, 6)).unwrap();
+        terminal
+            .draw(|frame| draw_usage_table(frame, frame.area(), Some(&snapshot)))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("Spend gateway 12.3456789 / 12.00 USD reached yes resets"));
+        assert!(!text.contains("WINDOW"));
+    }
+
+    #[test]
     fn usage_modal_renders_summary_table_and_actions() {
         let mut state = TuiState::new(TuiInit {
             query: None,
@@ -1893,6 +1936,7 @@ mod tests {
                 credits: "42".to_string(),
                 limit_reached: "none".to_string(),
                 reset_credits: Some(3),
+                spend: Vec::new(),
                 rows: vec![AccountUsageRow {
                     limit: "Codex".to_string(),
                     window: "primary".to_string(),
@@ -1953,6 +1997,7 @@ mod tests {
                     credits: "42".to_string(),
                     limit_reached: "none".to_string(),
                     reset_credits: Some(1),
+                    spend: Vec::new(),
                     rows: Vec::new(),
                 }),
                 error: None,

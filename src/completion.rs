@@ -466,6 +466,10 @@ mod tests {
             "ultra\n"
         );
         assert_eq!(
+            completion_candidates("pers", &[String::from("send"), String::from("--effort")]),
+            "persistent\n"
+        );
+        assert_eq!(
             completion_candidates(
                 "usage",
                 &[

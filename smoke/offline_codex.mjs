@@ -13,10 +13,10 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
-const codex = process.env.CODEX_BIN ?? 'codex';
-const cli = process.env.BIN ?? path.join(root, 'target/debug/codex-threads');
-const version = (await exec(codex, ['--version'])).stdout.trim();
-assert.equal(version, 'codex-cli 0.162.1', 'use the reviewed Codex release');
+// Resolve relative executable paths before launching children in the disposable workspace.
+const executable = name => name.includes(path.sep) ? path.resolve(name) : name;
+const codex = executable(process.env.CODEX_BIN ?? 'codex');
+const cli = executable(process.env.BIN ?? path.join(root, 'target/debug/codex-threads'));
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'ct-offline-'));
 const codexHome = path.join(temporary, 'codex');
 const workspace = path.join(temporary, 'workspace');
@@ -30,6 +30,7 @@ const environment = {
   XDG_STATE_HOME: path.join(temporary, 'state'),
   CODEX_THREADS_STATE: path.join(temporary, 'state'),
 };
+const childOptions = { cwd: workspace, env: environment };
 let requests = 0;
 const modelInputs = [];
 const partialAnswer = 'codex-threads fixture partial';
@@ -39,6 +40,17 @@ let daemon;
 let daemonExit;
 let daemonLog = '';
 const fixture = http.createServer((request, response) => {
+  if (request.method === 'GET' && request.url === '/v1/usage/me') {
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      reached: true,
+      usage_periods: [{
+        period: 'month', period_start: 1793491200, period_end: 1796083200,
+        current_usage_amount: { amount: '12.3456789', unit: 'usd' },
+        effective_usage_limit: { amount: '12.00', unit: 'usd' },
+      }],
+    }));
+    return;
+  }
   if (request.method !== 'POST' || !request.url.endsWith('/responses')) {
     response.writeHead(404).end();
     return;
@@ -70,16 +82,24 @@ const fixture = http.createServer((request, response) => {
   });
 });
 
-async function run(...args) {
-  const { stdout } = await exec(cli, ['--config', config, ...args, '--json'], {
-    env: environment, timeout: 45_000, maxBuffer: 4 * 1024 * 1024,
+function messageTexts(request, role) {
+  return request.input
+    .filter(item => item.type === 'message' && item.role === role)
+    .flatMap(item => item.content.map(content => content.text ?? ''));
+}
+async function runText(...args) {
+  const { stdout } = await exec(cli, ['--config', config, ...args], {
+    ...childOptions, timeout: 45_000, maxBuffer: 4 * 1024 * 1024,
   });
-  return JSON.parse(stdout);
+  return stdout;
+}
+async function run(...args) {
+  return JSON.parse(await runText(...args, '--json'));
 }
 async function startDaemon() {
   await rm(`${temporary}/app.sock`, { force: true });
   daemon = spawn(codex, ['app-server', '--listen', endpoint], {
-    env: environment, stdio: ['ignore', 'pipe', 'pipe'],
+    ...childOptions, stdio: ['ignore', 'pipe', 'pipe'],
   });
   daemonExit = once(daemon, 'exit');
   daemon.stdout.on('data', chunk => { daemonLog += chunk; });
@@ -104,17 +124,20 @@ async function stopDaemon() {
 }
 try {
   await Promise.all([mkdir(codexHome), mkdir(workspace)]);
+  const version = (await exec(codex, ['--version'], childOptions)).stdout.trim();
+  assert.equal(version, 'codex-cli 0.180.0', 'use the reviewed Codex release');
   fixture.listen(0, '127.0.0.1');
   await once(fixture, 'listening');
   const port = fixture.address().port;
   await writeFile(path.join(codexHome, 'config.toml'), `
 model = "fixture"
 model_provider = "fixture"
-approval_policy = "never"
-sandbox_mode = "danger-full-access"
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
 [model_providers.fixture]
 name = "Offline fixture"
 base_url = "http://127.0.0.1:${port}/v1"
+usage_url = "http://127.0.0.1:${port}/v1/usage/me"
 wire_api = "responses"
 requires_openai_auth = false
 request_max_retries = 0
@@ -131,7 +154,20 @@ enable_request_compression = false
   assert.ok(Array.isArray(models.models));
   assert.ok(models.models.length > 0, 'real app-server returns its model catalog');
   assert.ok(models.models.every(model => typeof model.id === 'string' && typeof model.model === 'string'));
-  const created = await run('new', '--cwd', workspace, '--name', 'Offline fixture', 'Say fixture complete');
+  const usage = await run('usage');
+  assert.deepEqual(usage.rateLimits.individualLimit, {
+    unit: 'usd', used: '12.3456789', limit: '12.00', remainingPercent: 0, resetsAt: 1796083200,
+  });
+  assert.equal(usage.rateLimits.spendControlReached, true);
+  assert.equal(usage.rateLimits.primary, null);
+  assert.equal(usage.rateLimits.secondary, null);
+  assert.equal(usage.rateLimitResetCredits, null);
+  const humanUsage = await runText('usage');
+  assert.match(humanUsage, /^limitReached\s+spend control$/m);
+  assert.match(humanUsage, /^spend\s+.*12\.3456789 \/ 12\.00 USD reached yes resets /m);
+  assert.doesNotMatch(humanUsage, /WINDOW/);
+  const created = await run('--no-yolo', 'new', '--cwd', workspace,
+    '--name', 'Offline fixture', 'Say fixture complete');
   assert.equal(created.status, 'completed');
   assert.equal(created.finalAssistantText, combinedAnswer);
   const id = created.threadId;
@@ -140,6 +176,8 @@ enable_request_compression = false
   assert.ok(listed.threads.some(thread => thread.id === id));
   const detail = await run('show', id, '--items', 'full');
   assert.equal(detail.thread.id, id);
+  assert.equal(detail.thread.historyMode, 'paginated');
+  assert.equal(detail.thread.canAcceptDirectInput, true);
   assert.ok(detail.turns.data.length > 0);
   const firstTurn = detail.turns.data.find(turn => turn.id === created.turnId);
   assert.equal(firstTurn.rootTurnId, created.turnId, 'direct user work starts its own turn lineage');
@@ -188,7 +226,9 @@ enable_request_compression = false
   assert.equal(sectionThreads.threads[0].section.name, 'Reviewed');
   await stopDaemon();
   await startDaemon();
-  assert.equal((await run('show', id)).thread.section.id, section.id);
+  const unloaded = await run('show', id);
+  assert.equal(unloaded.thread.section.id, section.id);
+  assert.equal(unloaded.thread.canAcceptDirectInput, null, 'a cold thread has no direct input decision');
   await run('section', id, '--clear');
   assert.ok((await run('list', '--unsectioned')).threads.some(thread => thread.id === id));
   await run('sections', 'delete', section.id);
@@ -197,14 +237,28 @@ enable_request_compression = false
   assert.equal(resumed.status, 'completed');
   assert.equal(resumed.finalAssistantText, combinedAnswer);
   const resumedDetail = await run('show', id, '--items', 'full');
+  assert.equal(resumedDetail.thread.canAcceptDirectInput, true);
   assert.equal(resumedDetail.turns.data.find(turn => turn.id === resumed.turnId).rootTurnId, resumed.turnId);
+  const search = ['search', 'messages', id, finalAnswer, '--limit', '1'];
+  const page = await run(...search);
+  assert.deepEqual(page.occurrences.map(item => item.turnId), [created.turnId]);
+  assert.ok(page.nextCursor);
+  const next = await run(...search, '--cursor', page.nextCursor);
+  assert.deepEqual(next.occurrences.map(item => item.turnId), [resumed.turnId]);
+  const hit = page.occurrences[0];
+  const anchored = await run('show', id, '--last', '1', '--items', 'full', '--cursor', hit.turnCursor);
+  assert.equal(anchored.turns.data[0].id, hit.turnId, 'the occurrence cursor includes the matching turn');
+  assert.ok(anchored.turns.data[0].items.some(item => item.id === hit.itemId && item.text === finalAnswer));
   await run('archive', fork.threadId);
   await run('unarchive', fork.threadId);
   assert.equal(requests, 2, 'only the two requested turns reach the loopback fixture');
-  const userHistory = modelInputs[1].input
-    .filter(item => item.type === 'message' && item.role === 'user')
-    .flatMap(item => item.content.map(content => content.text ?? ''))
-    .join('\n');
+  // Resume replays the first permissions block before supplying the current one.
+  const [initialPermissions, resumedPermissions] = modelInputs.map(request =>
+    messageTexts(request, 'developer').findLast(text => text.includes('<permissions instructions>')));
+  assert.match(initialPermissions, /`sandbox_mode` is `workspace-write`/, '--no-yolo honors server defaults');
+  assert.match(resumedPermissions, /`sandbox_mode` is `danger-full-access`/);
+  assert.match(resumedPermissions, /Approval policy is currently never\./);
+  const userHistory = messageTexts(modelInputs[1], 'user').join('\n');
   assert.ok(!userHistory.includes(automaticObjective), 'automatic goal edits supply no user authorization');
   const originalGoalPosition = userHistory.indexOf(`User set the goal: ${JSON.stringify(userObjective)}`);
   const updatedGoalPosition = userHistory.indexOf(`User set the goal: ${JSON.stringify(updatedUserObjective)}`);

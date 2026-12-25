@@ -51,16 +51,17 @@ use crate::tui::events::{
 use crate::tui::input::{InputAction, ModeKind};
 use crate::tui::prefs::{SortDirectionPref, load_prefs_with_warning, save_prefs};
 use crate::tui::state::{
-    AccountUsageRow, AccountUsageSnapshot, BrowserSource, ComposeState, ComposeTarget, DetailJump,
-    DetailState, MessageBlock, MessageLine, MessageLineKind, MessageSpan, Mode, NewSessionDraft,
-    ResetConfirmSelection, SendMode, StreamAssistantItem, StreamState, StreamStatus, ThreadRow,
-    TuiInit, TuiState, UsageAction, UsageModalState,
+    BrowserSource, ComposeState, ComposeTarget, DetailJump, DetailState, MessageBlock, MessageLine,
+    MessageLineKind, MessageSpan, Mode, NewSessionDraft, ResetConfirmSelection, SendMode,
+    StreamAssistantItem, StreamState, StreamStatus, ThreadRow, TuiInit, TuiState, UsageAction,
+    UsageModalState,
 };
 use crate::turns::{
     AttachTurnOptions, ControlledTurnWaitOptions, StartedTurn, TurnControl, TurnStartOptions,
     TurnWaitOutcome, attach_turn, interrupt_turn, start_turn as start_turn_request, steer_turn,
     wait_for_turn_controlled,
 };
+use crate::usage::{account_usage_snapshot, usage_output};
 
 const DEFAULT_LIMIT: u32 = 50;
 const DETAIL_TURN_LIMIT: u32 = 10;
@@ -1093,159 +1094,7 @@ async fn account_usage(target: &Target, client: &mut RpcClient) -> Result<Value>
     let result = client
         .request("account/rateLimits/read", json!({}), |_| {})
         .await?;
-    Ok(json!({
-        "server": target.server,
-        "rateLimits": result["rateLimits"],
-        "rateLimitsByLimitId": result["rateLimitsByLimitId"],
-        "rateLimitResetCredits": result["rateLimitResetCredits"],
-    }))
-}
-
-fn account_usage_snapshot(result: &Value) -> AccountUsageSnapshot {
-    let snapshots = account_usage_snapshots(result);
-    let summary = usage_summary_snapshot(result, &snapshots);
-    let plan = summary
-        .and_then(|snapshot| snapshot["planType"].as_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let credits = summary
-        .and_then(|snapshot| snapshot.get("credits"))
-        .map(format_credits)
-        .unwrap_or_else(|| "unknown".to_string());
-    let limit_reached = summary
-        .and_then(|snapshot| snapshot["rateLimitReachedType"].as_str())
-        .unwrap_or("none")
-        .to_string();
-    let reset_credits = result["rateLimitResetCredits"]["availableCount"].as_i64();
-    let rows = snapshots
-        .iter()
-        .flat_map(|(limit_key, snapshot)| account_usage_window_rows(limit_key, snapshot))
-        .collect();
-    AccountUsageSnapshot {
-        raw: result.clone(),
-        plan,
-        credits,
-        limit_reached,
-        reset_credits,
-        rows,
-    }
-}
-
-fn usage_summary_snapshot<'a>(
-    result: &'a Value,
-    snapshots: &'a [(String, &'a Value)],
-) -> Option<&'a Value> {
-    if !result["rateLimits"].is_null() {
-        Some(&result["rateLimits"])
-    } else {
-        snapshots.first().map(|(_, snapshot)| *snapshot)
-    }
-}
-
-fn account_usage_snapshots(result: &Value) -> Vec<(String, &Value)> {
-    let mut snapshots = result["rateLimitsByLimitId"]
-        .as_object()
-        .map(|by_id| {
-            by_id
-                .iter()
-                .map(|(limit_id, snapshot)| (limit_id.clone(), snapshot))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    snapshots.sort_by(|left, right| left.0.cmp(&right.0));
-    if snapshots.is_empty() && !result["rateLimits"].is_null() {
-        let fallback_id = result["rateLimits"]["limitId"]
-            .as_str()
-            .unwrap_or("codex")
-            .to_string();
-        snapshots.push((fallback_id, &result["rateLimits"]));
-    }
-    snapshots
-}
-
-fn account_usage_window_rows(limit_key: &str, snapshot: &Value) -> Vec<AccountUsageRow> {
-    let limit = usage_limit_label(limit_key, snapshot);
-    let reached = snapshot["rateLimitReachedType"]
-        .as_str()
-        .unwrap_or("none")
-        .to_string();
-    ["primary", "secondary"]
-        .into_iter()
-        .filter_map(|window_name| {
-            let window = snapshot.get(window_name)?;
-            if window.is_null() {
-                return None;
-            }
-            Some(AccountUsageRow {
-                limit: limit.clone(),
-                window: window_name.to_string(),
-                used: format_used_percent(&window["usedPercent"]),
-                reached: reached.clone(),
-                resets: format_usage_epoch(window["resetsAt"].as_i64()),
-                duration: format_duration_mins(window["windowDurationMins"].as_i64()),
-            })
-        })
-        .collect()
-}
-
-fn usage_limit_label(limit_key: &str, snapshot: &Value) -> String {
-    let limit_id = snapshot["limitId"].as_str().unwrap_or(limit_key);
-    match snapshot["limitName"].as_str() {
-        Some(name) if name != limit_id => format!("{name} ({limit_id})"),
-        Some(name) => name.to_string(),
-        None => limit_id.to_string(),
-    }
-}
-
-fn format_credits(credits: &Value) -> String {
-    if credits["unlimited"].as_bool().unwrap_or(false) {
-        return "unlimited".to_string();
-    }
-    match (
-        credits["hasCredits"].as_bool(),
-        credits["balance"]
-            .as_str()
-            .filter(|balance| !balance.is_empty()),
-    ) {
-        (Some(true), Some(balance)) => balance.to_string(),
-        (Some(true), None) => "available".to_string(),
-        (Some(false), Some(balance)) => format!("depleted ({balance})"),
-        (Some(false), None) => "depleted".to_string(),
-        (None, Some(balance)) => balance.to_string(),
-        (None, None) => "unknown".to_string(),
-    }
-}
-
-fn format_used_percent(value: &Value) -> String {
-    if let Some(percent) = value.as_i64() {
-        return format!("{percent}%");
-    }
-    if let Some(percent) = value.as_f64() {
-        return format!("{percent:.0}%");
-    }
-    "unknown".to_string()
-}
-
-fn format_usage_epoch(timestamp: Option<i64>) -> String {
-    let Some(timestamp) = timestamp else {
-        return "unknown".to_string();
-    };
-    chrono::DateTime::from_timestamp(timestamp, 0)
-        .map(|value| {
-            value
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        })
-        .unwrap_or_else(|| timestamp.to_string())
-}
-
-fn format_duration_mins(minutes: Option<i64>) -> String {
-    match minutes {
-        Some(1) => "1 min".to_string(),
-        Some(minutes) => format!("{minutes} mins"),
-        None => "unknown".to_string(),
-    }
+    Ok(usage_output(target, result))
 }
 
 async fn fetch_preview_cached(
@@ -4782,7 +4631,7 @@ fn handle_app_event(event: AppEvent, state: &mut TuiState) {
 }
 
 fn apply_usage_loaded(state: &mut TuiState, server: String, usage: Value, message: Option<String>) {
-    let snapshot = account_usage_snapshot(&usage);
+    let snapshot = account_usage_snapshot(usage);
     if let Mode::Usage(modal) = &mut state.mode
         && modal.server == server
     {
@@ -12863,7 +12712,7 @@ mod tests {
             return_to_detail: false,
             loading: false,
             redeeming: false,
-            snapshot: Some(account_usage_snapshot(&usage_response(reset_credits))),
+            snapshot: Some(account_usage_snapshot(usage_response(reset_credits))),
             error: None,
             message: None,
             selected,

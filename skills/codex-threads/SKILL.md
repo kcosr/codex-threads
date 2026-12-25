@@ -153,9 +153,9 @@ Use `search threads` to discover candidate threads across a server. Once the
 thread ID is known, use `messages` for readable recent context or `show` with
 cursors for exact persisted history. Use `search messages <thread_id> "query"`
 for exact occurrence snippets and turn cursors, with `--cursor` for further matches.
-Codex 0.155.1 creates persisted threads with paginated history by default; older
-legacy-history or ephemeral threads may return a server error for occurrence search.
-The reviewed Codex 0.162.1 search includes partial and final assistant answers
+Codex 0.180.0 normally creates persisted local threads with paginated history.
+Legacy-history or ephemeral threads may return a server error for occurrence search.
+Search includes partial and final assistant answers
 along with visible user messages.
 
 ## Goal Mutations
@@ -348,6 +348,10 @@ follow-up; an interrupted turn may include a server-side refusal reason.
 
 If `send`, `steer`, or `settings set` sees Codex app-server's unloaded-thread error, it resumes/loads the thread and retries once. The resume uses yolo permissions by default unless global `--no-yolo` is passed.
 
+Allow up to 330 seconds for thread start, resume, or fork while Codex loads
+project instructions. Other RPCs allow 30 seconds. If a response is lost or
+times out, inspect the thread before deciding whether to retry the action.
+
 `send` and `steer` read `canAcceptDirectInput` before submission and check it
 again after an automatic resume. An explicit `false` means the thread is
 read-only and the command exits with code `3` without submitting input. The TUI
@@ -393,8 +397,9 @@ Optional flags:
 ```
 
 Built-in completion suggestions for `--effort` are `none`, `minimal`, `low`,
-`medium`, `high`, `xhigh`, `max`, and `ultra`; other non-empty app-server
-effort values are passed through.
+`medium`, `high`, `xhigh`, `max`, `ultra`, and `persistent`. Other non-empty
+app-server effort values pass through. Check `codex-threads models --json`
+for the efforts supported by the selected model.
 
 Use `codex-threads fork <thread_id>` to create a new thread from existing
 history. Pass `--last-turn <turn_id>` to fork through a specific turn and use

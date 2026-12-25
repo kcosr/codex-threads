@@ -7,6 +7,7 @@ use crate::cli::{SortKey, ThreadSourceKind};
 use crate::rate_limit_reset::RateLimitResetCredit;
 use crate::tui::prefs::{TuiPrefs, VisibleColumns};
 use crate::turns::TurnControl;
+use crate::usage::AccountUsageSnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -168,26 +169,6 @@ impl ResetConfirmSelection {
             Self::Redeem => Self::Cancel,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccountUsageSnapshot {
-    pub raw: serde_json::Value,
-    pub plan: String,
-    pub credits: String,
-    pub limit_reached: String,
-    pub reset_credits: Option<i64>,
-    pub rows: Vec<AccountUsageRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccountUsageRow {
-    pub limit: String,
-    pub window: String,
-    pub used: String,
-    pub reached: String,
-    pub resets: String,
-    pub duration: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

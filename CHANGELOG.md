@@ -33,6 +33,8 @@
   0.162.1, including partial answers, turn lineage, and goal provenance. Update
   model examples and the live smoke default to `gpt-6.1-sol`
   ([#13](https://github.com/kcosr/codex-threads/pull/13)).
+- Qualify Codex CLI and app-server 0.180.0. Suggest `persistent` for
+  `--effort` and let the sample config inherit the server's model defaults.
 
 ### Fixed
 
@@ -47,6 +49,10 @@
   terminal stream events, human output, and the TUI. Keep interrupted TUI turns
   marked interrupted after completion
   ([#13](https://github.com/kcosr/codex-threads/pull/13)).
+- Allow 330 seconds for thread start, resume, and fork so slow project
+  instruction loading can finish. Other RPC deadlines stay at 30 seconds.
+- Show provider spending limits and their reported status in `usage` and the
+  TUI even when the provider returns no rolling windows.
 
 ## [0.2.4] - 2026-07-30
 

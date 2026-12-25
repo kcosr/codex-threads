@@ -10,7 +10,7 @@ app-server.
 
 ## Offline real-Codex qualification
 
-Build the CLI and point the harness at the exact reviewed 0.162.1 executable:
+Build the CLI and point the harness at the exact reviewed 0.180.0 executable:
 
 ```bash
 cargo build --locked
@@ -18,18 +18,26 @@ CODEX_BIN=/path/to/codex node smoke/offline_codex.mjs
 ```
 
 Node.js 24 or newer is required. `BIN` can select a different compiled
-`codex-threads` executable. This is opt-in because it needs the separate Codex
-binary, but it does not use a live provider: it creates a disposable Codex home,
-workspace, state directory, and UDS app-server, serving two model responses from
-a loopback HTTP fixture. It does not read your Codex configuration or credentials.
-It exercises real request parsing, turn streaming, history/occurrence search,
-partial and final assistant answers, direct turn lineage, model listing,
-settings, goal provenance, forks, section lifecycle and ordering, restart/resume,
-and archive/unarchive. It checks that explicit user goal edits survive restart
-as model-visible user context and automatic edits do not add user authorization.
-Each app-server startup verifies that the configured socket
-is a symlink resolving to a socket, including after restart. Temporary processes
+`codex-threads` executable. Every child process, including the version check,
+runs in a disposable workspace with an isolated Codex home and state directory.
+A loopback HTTP fixture serves two model responses and a monthly provider usage
+report without account credentials or live provider usage. Temporary processes
 and state are cleaned up on completion.
+
+The harness checks real request parsing, model listing, settings, turn streaming,
+partial and final answers, direct turn lineage, forks, section lifecycle and
+ordering, and archive/unarchive. The checks below cover additional behavior.
+
+- `usage` and `usage --json` show a reached provider spending cap and exact
+  decimal amounts when there are no rolling windows or reset credits.
+- A paginated occurrence search returns a cursor that opens the matching turn
+  and item in `show`.
+- The configured Unix socket symlink resolves on startup and restart. Direct
+  input eligibility is unknown while the thread is unloaded and restored on resume.
+- The first turn's model instructions reflect the server's workspace sandbox
+  under `--no-yolo`. The resumed turn uses the CLI's default full access.
+- Explicit user goal edits survive restart as model-visible user context.
+  Automatic edits do not add user authorization.
 
 ## Live Smoke
 

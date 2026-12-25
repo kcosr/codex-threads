@@ -18,9 +18,20 @@ use tokio_tungstenite::{
 use crate::config::Endpoint;
 
 const HANDSHAKE_URL: &str = "ws://localhost/rpc";
-const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_WEBSOCKET_MESSAGE_SIZE: usize = 128 << 20;
+
+fn request_timeout(method: &str) -> Duration {
+    match method {
+        // Session initialization can spend five minutes loading project instructions.
+        // Keep the normal RPC allowance for the rest of the request.
+        "thread/start" | "thread/resume" | "thread/fork" => {
+            Duration::from_secs(5 * 60) + REQUEST_TIMEOUT
+        }
+        _ => REQUEST_TIMEOUT,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct RpcError {
@@ -238,7 +249,7 @@ impl RpcClient {
     where
         F: FnMut(Notification),
     {
-        self.request_with_timeout(method, params, on_notification, REQUEST_READ_TIMEOUT)
+        self.request_with_timeout(method, params, on_notification, request_timeout(method))
             .await
     }
 
@@ -449,6 +460,23 @@ mod tests {
         assert_eq!(result, json!({"accepted":true}));
         assert_eq!(notifications[0].method, "thread/attachment/updated");
         peer.await.unwrap();
+    }
+
+    #[test]
+    fn only_session_startup_requests_allow_for_project_instruction_loading() {
+        let startup = Duration::from_secs(330);
+        for method in ["thread/start", "thread/resume", "thread/fork"] {
+            assert_eq!(request_timeout(method), startup, "{method}");
+        }
+        for method in [
+            "initialize",
+            "thread/read",
+            "thread/settings/update",
+            "turn/start",
+            "turn/interrupt",
+        ] {
+            assert_eq!(request_timeout(method), Duration::from_secs(30), "{method}");
+        }
     }
 
     #[tokio::test]
